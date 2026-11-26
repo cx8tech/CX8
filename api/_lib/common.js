@@ -38,6 +38,18 @@ export async function getPlan(userId) {
   return data?.plan ?? 'free'
 }
 
+// End of the user's free access from an event code (ISO string), or null
+export async function getCodeAccessUntil(userId) {
+  const { data } = await supabase
+    .from('code_redemptions')
+    .select('access_until')
+    .eq('user_id', userId)
+    .gt('access_until', new Date().toISOString())
+    .order('access_until', { ascending: false })
+    .limit(1)
+  return data?.[0]?.access_until ?? null
+}
+
 // True if the user has made `limit` or more requests to `endpoint` this hour
 export async function isRateLimited(userId, endpoint, limit) {
   const windowStart = new Date(Date.now() - 60 * 60 * 1000).toISOString()

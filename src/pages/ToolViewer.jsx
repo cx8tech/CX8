@@ -178,11 +178,32 @@ function GateModal({ onClose, toolPath, reason }) {
 // selected models, or the monthly subscription — then agrees to that
 // option's terms and continues. Regular users (3+ paid jobs this month)
 // also see their usage.
-function PayModal({ info, user, onClose }) {
+function PayModal({ info, user, onClose, onCodeApplied }) {
   const [choice, setChoice] = useState(null)   // 'model' | 'monthly' | null
   const [agreed, setAgreed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [codeOpen, setCodeOpen] = useState(false)
+  const [code, setCode] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [codeLoading, setCodeLoading] = useState(false)
+
+  // Free-access code (e.g. from an event): checked by the server
+  const applyCode = async e => {
+    e.preventDefault()
+    setCodeLoading(true)
+    setCodeError('')
+    const { data: { session } } = await supabase.auth.getSession()
+    const res = await fetch('/api/tool5-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` },
+      body: JSON.stringify({ code: code.trim() }),
+    }).catch(() => null)
+    const body = await res?.json().catch(() => ({})) ?? {}
+    setCodeLoading(false)
+    if (res?.ok && body.until) return onCodeApplied(body.until)
+    setCodeError(body.error || 'Could not check the code. Please try again.')
+  }
   const { requested, unpaid, priceCents, pricePerModelCents, usage } = info
   const perQuery = euros(pricePerModelCents)
   const breakEven = Math.ceil(PRO_MONTHLY_CENTS / pricePerModelCents)
@@ -294,6 +315,29 @@ function PayModal({ info, user, onClose }) {
         </div>
         <p className="pay-note">All prices include VAT. The subscription pays off from about {breakEven} models a month.</p>
         {error && <div className="auth-error pay-error">{error}</div>}
+        <div className="pay-code">
+          {codeOpen ? (
+            <form className="pay-code-form" onSubmit={applyCode}>
+              <input
+                className="auth-input"
+                type="text"
+                placeholder="Enter your code"
+                aria-label="Free access code"
+                value={code}
+                onChange={e => setCode(e.target.value)}
+                maxLength={40}
+                autoComplete="off"
+                autoFocus
+              />
+              <button className="gate-btn-secondary" type="submit" disabled={codeLoading || !code.trim()}>
+                {codeLoading ? 'Checking…' : 'Apply'}
+              </button>
+            </form>
+          ) : (
+            <button type="button" className="pay-code-link" onClick={() => setCodeOpen(true)}>Have a code?</button>
+          )}
+          {codeError && <div className="auth-error pay-error">{codeError}</div>}
+        </div>
         <button className="gate-btn-home" onClick={onClose}>Cancel</button>
       </div>
     </div>
@@ -344,6 +388,8 @@ export default function ToolViewer() {
   const indexCacheRef  = useRef(null)
   const pollRef        = useRef(null)
   const loginRetryRef  = useRef(null)   // Tool 5 request to re-run after login
+  const lastRequestRef = useRef(null)   // Tool 5 request to re-run after a code is applied
+  const [codeUntil, setCodeUntil] = useState(null)   // end of free access from an event code
 
   // LemonSqueezy sends buyers back to ?paid=1. The webhook that records the
   // payment can arrive after the user does, so results are polled for.
@@ -419,6 +465,7 @@ export default function ToolViewer() {
   }
 
   async function handleCompare(request) {
+    lastRequestRef.current = request
     const result = await runCompare(request)
     if (typeof result === 'object') {
       if (checkoutReturnRef.current) waitForPayment(request)
@@ -443,6 +490,24 @@ export default function ToolViewer() {
       endCheckoutReturn()
       if (result === 'login') askToLogIn(request)
     }, 3000)
+  }
+
+  // ── Tool 5: free access from an event code, shown beside the PRO tag ──
+  useEffect(() => {
+    if (!isDataTool || !user) return setCodeUntil(null)
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!session) return
+      fetch('/api/tool5-code', { headers: { Authorization: `Bearer ${session.access_token}` } })
+        .then(r => (r.ok ? r.json() : {}))
+        .then(body => setCodeUntil(body.until ?? null))
+        .catch(() => {})
+    })
+  }, [isDataTool, user?.id])
+
+  function codeApplied(until) {
+    setCodeUntil(until)
+    setPayInfo(null)
+    if (lastRequestRef.current) handleCompare(lastRequestRef.current)
   }
 
   // ── Logged in while the popup is open: close it and finish what the user
@@ -498,7 +563,7 @@ export default function ToolViewer() {
     <div className="tool-viewer">
       {confirming && <ConfirmPaymentModal timedOut={confirming === 'timeout'} />}
       {gateReason && <GateModal onClose={() => setGateReason(null)} toolPath={location.pathname} reason={gateReason} />}
-      {payInfo && <PayModal info={payInfo} user={user} onClose={() => setPayInfo(null)} />}
+      {payInfo && <PayModal info={payInfo} user={user} onClose={() => setPayInfo(null)} onCodeApplied={codeApplied} />}
       <div className="tool-viewer-bar">
         <Link to="/tools" className="tool-back-btn">
           <IconBack /> Back to Tools
@@ -506,6 +571,11 @@ export default function ToolViewer() {
         <span className="tool-viewer-sep">/</span>
         <span className="tool-viewer-name">{tool.name}</span>
         {tool.badge === 'paid' && <span className="tool-pro-badge">PRO</span>}
+        {isDataTool && codeUntil && new Date(codeUntil) > new Date() && (
+          <span className="tool-free-badge">
+            Free access until {new Date(codeUntil).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
       </div>
       <iframe
         ref={iframeRef}

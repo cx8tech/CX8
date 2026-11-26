@@ -1,11 +1,11 @@
 import {
-  getUser, getPlan, isRateLimited, parseModels, parseBrands, modelKey,
+  getUser, getPlan, getCodeAccessUntil, isRateLimited, parseModels, parseBrands, modelKey,
   coverKey, getCoveredKeys, getUsage, getActuatorDb, PRICE_PER_MODEL_CENTS,
 } from './_lib/common.js'
 import { findBestEquivalent, getRefTorque } from './_lib/matching.js'
 
 // POST { models: [{b, m, mode}], pressure, brands } → equivalents for those
-// models only. Pro users always get results; everyone else needs every
+// models only. Pro users and users with an active event code always get results; everyone else needs every
 // model covered by a paid job from the last 24 hours with the same
 // manufacturer preferences (only the pressure may change), otherwise this
 // returns 402 with the price of the models still to pay for (VAT included).
@@ -23,9 +23,10 @@ export default async function handler(req, res) {
   }
 
   // Independent lookups run together rather than one after another
-  const [limited, plan, covered, db] = await Promise.all([
+  const [limited, plan, codeUntil, covered, db] = await Promise.all([
     isRateLimited(user.id, 'tool5-compare', 120),
     getPlan(user.id),
+    getCodeAccessUntil(user.id),
     getCoveredKeys(user.id),
     getActuatorDb(),
   ])
@@ -34,7 +35,8 @@ export default async function handler(req, res) {
     return res.status(429).json({ error: 'Too many comparisons. Please try again later.' })
   }
 
-  if (plan !== 'pro') {
+  // An active event code counts as Pro
+  if (plan !== 'pro' && !codeUntil) {
     const unpaid = models.filter(m => !covered.has(coverKey(m, brands)))
     if (unpaid.length) {
       return res.status(402).json({

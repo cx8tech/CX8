@@ -149,3 +149,89 @@ create trigger community_threads_author before insert on public.community_thread
 drop trigger if exists community_replies_author on public.community_replies;
 create trigger community_replies_author before insert on public.community_replies
   for each row execute function public.set_community_author();
+
+-- ── Tool 5 free-access codes (e.g. for events) ──
+-- A valid code gives the user Pro-level access to Tool 5 for `days` days,
+-- counted from when they enter it. Add or switch off codes in the table
+-- editor. Only the service-role API reads or writes these tables (RLS, no
+-- policies). Codes are stored in capitals and matched case-insensitively.
+create table if not exists public.access_codes (
+  code         text primary key check (code = upper(code) and length(code) between 3 and 40),
+  days         int not null default 7 check (days > 0),
+  redeem_until timestamptz not null,       -- last moment the code can be entered
+  max_uses     int check (max_uses > 0),   -- null = no limit
+  uses         int not null default 0,
+  active       boolean not null default true,
+  created_at   timestamptz not null default now()
+);
+alter table public.access_codes enable row level security;
+
+-- One row per user per code: a code can't be used twice by the same person
+create table if not exists public.code_redemptions (
+  user_id      uuid not null references auth.users on delete cascade,
+  code         text not null references public.access_codes (code) on delete cascade,
+  redeemed_at  timestamptz not null default now(),
+  access_until timestamptz not null,
+  primary key (user_id, code)
+);
+alter table public.code_redemptions enable row level security;
+
+-- Wrong codes entered per user. After 3 the user is blocked for good and is
+-- asked to contact sales; delete their row here to unblock them.
+create table if not exists public.code_attempts (
+  user_id    uuid primary key references auth.users on delete cascade,
+  failed     int not null default 0,
+  updated_at timestamptz not null default now()
+);
+alter table public.code_attempts enable row level security;
+
+-- Checks and redeems a code in one step. The row lock on the code keeps the
+-- usage limit exact when several people enter it at the same moment.
+-- Returns {status, access_until?, tries_left?}; status is one of
+-- ok, invalid, blocked, expired, full, used.
+create or replace function public.redeem_access_code(p_user uuid, p_code text)
+returns jsonb
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_code   public.access_codes%rowtype;
+  v_failed int;
+  v_until  timestamptz;
+begin
+  select failed into v_failed from code_attempts where user_id = p_user;
+  if coalesce(v_failed, 0) >= 3 then
+    return jsonb_build_object('status', 'blocked');
+  end if;
+
+  select * into v_code from access_codes where code = upper(trim(p_code)) for update;
+  if not found then
+    insert into code_attempts (user_id, failed) values (p_user, 1)
+    on conflict (user_id) do update
+      set failed = code_attempts.failed + 1, updated_at = now()
+    returning failed into v_failed;
+    if v_failed >= 3 then
+      return jsonb_build_object('status', 'blocked');
+    end if;
+    return jsonb_build_object('status', 'invalid', 'tries_left', 3 - v_failed);
+  end if;
+
+  if exists (select 1 from code_redemptions where user_id = p_user and code = v_code.code) then
+    return jsonb_build_object('status', 'used');
+  end if;
+  if not v_code.active or now() > v_code.redeem_until then
+    return jsonb_build_object('status', 'expired');
+  end if;
+  if v_code.max_uses is not null and v_code.uses >= v_code.max_uses then
+    return jsonb_build_object('status', 'full');
+  end if;
+
+  v_until := now() + make_interval(days => v_code.days);
+  insert into code_redemptions (user_id, code, access_until) values (p_user, v_code.code, v_until);
+  update access_codes set uses = uses + 1 where code = v_code.code;
+  return jsonb_build_object('status', 'ok', 'access_until', v_until);
+end;
+$$;
+
+revoke all on function public.redeem_access_code(uuid, text) from public, anon, authenticated;
+grant execute on function public.redeem_access_code(uuid, text) to service_role;
