@@ -151,9 +151,10 @@ create trigger community_replies_author before insert on public.community_replie
   for each row execute function public.set_community_author();
 
 -- ── Tool 5 free-access codes (e.g. for events) ──
--- A valid code gives the user Pro-level access to Tool 5 for `days` days,
--- counted from when they enter it. Add or switch off codes in the table
--- editor. Only the service-role API reads or writes these tables (RLS, no
+-- A valid code gives the user Pro-level access to Tool 5 until the code's
+-- fixed `access_ends`, or, when that is empty, for `days` days counted from
+-- when they enter it. It can't be used before `starts_at`. Add or switch
+-- off codes in the table editor. Only the service-role API reads or writes these tables (RLS, no
 -- policies). Codes are stored in capitals and matched case-insensitively.
 create table if not exists public.access_codes (
   code         text primary key check (code = upper(code) and length(code) between 3 and 40),
@@ -165,6 +166,8 @@ create table if not exists public.access_codes (
   created_at   timestamptz not null default now()
 );
 alter table public.access_codes enable row level security;
+alter table public.access_codes add column if not exists starts_at   timestamptz;  -- first moment the code works
+alter table public.access_codes add column if not exists access_ends timestamptz;  -- fixed end of free access for everyone
 
 -- One row per user per code: a code can't be used twice by the same person
 create table if not exists public.code_redemptions (
@@ -187,8 +190,8 @@ alter table public.code_attempts enable row level security;
 
 -- Checks and redeems a code in one step. The row lock on the code keeps the
 -- usage limit exact when several people enter it at the same moment.
--- Returns {status, access_until?, tries_left?}; status is one of
--- ok, invalid, blocked, expired, full, used.
+-- Returns {status, access_until?, tries_left?, starts_at?}; status is one of
+-- ok, invalid, blocked, not_started, expired, full, used.
 create or replace function public.redeem_access_code(p_user uuid, p_code text)
 returns jsonb
 language plpgsql
@@ -219,14 +222,18 @@ begin
   if exists (select 1 from code_redemptions where user_id = p_user and code = v_code.code) then
     return jsonb_build_object('status', 'used');
   end if;
-  if not v_code.active or now() > v_code.redeem_until then
+  if v_code.starts_at is not null and now() < v_code.starts_at then
+    return jsonb_build_object('status', 'not_started', 'starts_at', v_code.starts_at);
+  end if;
+  if not v_code.active or now() > v_code.redeem_until
+     or (v_code.access_ends is not null and now() >= v_code.access_ends) then
     return jsonb_build_object('status', 'expired');
   end if;
   if v_code.max_uses is not null and v_code.uses >= v_code.max_uses then
     return jsonb_build_object('status', 'full');
   end if;
 
-  v_until := now() + make_interval(days => v_code.days);
+  v_until := coalesce(v_code.access_ends, now() + make_interval(days => v_code.days));
   insert into code_redemptions (user_id, code, access_until) values (p_user, v_code.code, v_until);
   update access_codes set uses = uses + 1 where code = v_code.code;
   return jsonb_build_object('status', 'ok', 'access_until', v_until);

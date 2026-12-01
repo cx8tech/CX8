@@ -1,6 +1,9 @@
 import { supabase, getUser, getCodeAccessUntil } from './_lib/common.js'
 
-const CONTACT = 'Too many attempts. Please contact sales@cx8motion.com.'
+// Code dates are set in Central European Time
+const CODE_TIME_ZONE = 'Europe/Berlin'
+
+const CONTACT ='Too many attempts. Please contact sales@cx8motion.com.'
 
 const MESSAGES = {
   expired: 'This code has expired.',
@@ -33,6 +36,10 @@ export default async function handler(req, res) {
   }
 
   if (data.status === 'ok') return res.status(200).json({ until: data.access_until })
+  if (data.status === 'not_started') {
+    const from = new Date(data.starts_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: CODE_TIME_ZONE })
+    return res.status(400).json({ error: `This code can be used from ${from}.` })
+  }
   if (data.status === 'invalid') {
     const left = data.tries_left
     return res.status(400).json({ error: `This code isn't valid. ${left} ${left === 1 ? 'try' : 'tries'} left.` })

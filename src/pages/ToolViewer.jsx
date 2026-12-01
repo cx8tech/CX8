@@ -23,6 +23,28 @@ const PRO_MONTHLY_PRICE = '€75'
 
 const euros = cents => `€${(cents / 100).toFixed(cents % 100 ? 2 : 0)}`
 
+// End of free access from a code, in Central European Time (code dates are set in CET)
+const accessEnd = (iso, month = 'short') =>
+  `${new Date(iso).toLocaleString('en-GB', { day: 'numeric', month, hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })} CET`
+
+// Shown once a code has been applied, so the user knows when free access ends
+function CodeAppliedModal({ until, onClose }) {
+  return (
+    <div className="gate-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="gate-modal">
+        <div className="auth-check">✓</div>
+        <h2 className="gate-title">Code Applied</h2>
+        <p className="gate-sub">
+          You have free access to Tool 5 until <strong>{accessEnd(until, 'long')}</strong>. After that, the usual payment options apply.
+        </p>
+        <div className="gate-actions">
+          <button className="gate-btn-primary" onClick={onClose} autoFocus>OK</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // Login prompt for PDF downloads and Tool 5 results. The forms live in the
 // popup, so the tool underneath keeps everything the user has entered.
 // ToolViewer closes it and carries on as soon as the user is logged in,
@@ -390,6 +412,7 @@ export default function ToolViewer() {
   const loginRetryRef  = useRef(null)   // Tool 5 request to re-run after login
   const lastRequestRef = useRef(null)   // Tool 5 request to re-run after a code is applied
   const [codeUntil, setCodeUntil] = useState(null)   // end of free access from an event code
+  const [codeNotice, setCodeNotice] = useState(false) // "Code applied" confirmation
 
   // LemonSqueezy sends buyers back to ?paid=1. The webhook that records the
   // payment can arrive after the user does, so results are polled for.
@@ -506,6 +529,7 @@ export default function ToolViewer() {
 
   function codeApplied(until) {
     setCodeUntil(until)
+    setCodeNotice(true)
     setPayInfo(null)
     if (lastRequestRef.current) handleCompare(lastRequestRef.current)
   }
@@ -564,6 +588,7 @@ export default function ToolViewer() {
       {confirming && <ConfirmPaymentModal timedOut={confirming === 'timeout'} />}
       {gateReason && <GateModal onClose={() => setGateReason(null)} toolPath={location.pathname} reason={gateReason} />}
       {payInfo && <PayModal info={payInfo} user={user} onClose={() => setPayInfo(null)} onCodeApplied={codeApplied} />}
+      {codeNotice && codeUntil && <CodeAppliedModal until={codeUntil} onClose={() => setCodeNotice(false)} />}
       <div className="tool-viewer-bar">
         <Link to="/tools" className="tool-back-btn">
           <IconBack /> Back to Tools
@@ -573,7 +598,7 @@ export default function ToolViewer() {
         {tool.badge === 'paid' && <span className="tool-pro-badge">PRO</span>}
         {isDataTool && codeUntil && new Date(codeUntil) > new Date() && (
           <span className="tool-free-badge">
-            Free access until {new Date(codeUntil).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+            Free access until {accessEnd(codeUntil)}
           </span>
         )}
       </div>
