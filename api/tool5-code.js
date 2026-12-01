@@ -30,7 +30,7 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Please enter a code.' })
   }
 
-  const { data, error } = await supabase.rpc('redeem_access_code', { p_user: user.id, p_code: code })
+  const { data, error } = await supabase.rpc('redeem_access_code', { p_user: user.id, p_code: code, p_email: user.email ?? null })
   if (error || !data?.status) {
     return res.status(500).json({ error: 'Could not check the code. Please try again.' })
   }

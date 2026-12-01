@@ -188,11 +188,17 @@ create table if not exists public.code_attempts (
 );
 alter table public.code_attempts enable row level security;
 
+-- The account's email at the time, so uses and blocked users can be read
+-- in the table editor without looking up each user_id
+alter table public.code_redemptions add column if not exists email text;
+alter table public.code_attempts    add column if not exists email text;
+
 -- Checks and redeems a code in one step. The row lock on the code keeps the
 -- usage limit exact when several people enter it at the same moment.
 -- Returns {status, access_until?, tries_left?, starts_at?}; status is one of
 -- ok, invalid, blocked, not_started, expired, full, used.
-create or replace function public.redeem_access_code(p_user uuid, p_code text)
+drop function if exists public.redeem_access_code(uuid, text);
+create or replace function public.redeem_access_code(p_user uuid, p_code text, p_email text default null)
 returns jsonb
 language plpgsql
 set search_path = public
@@ -209,9 +215,10 @@ begin
 
   select * into v_code from access_codes where code = upper(trim(p_code)) for update;
   if not found then
-    insert into code_attempts (user_id, failed) values (p_user, 1)
+    insert into code_attempts (user_id, failed, email) values (p_user, 1, p_email)
     on conflict (user_id) do update
-      set failed = code_attempts.failed + 1, updated_at = now()
+      set failed = code_attempts.failed + 1, updated_at = now(),
+          email = coalesce(excluded.email, code_attempts.email)
     returning failed into v_failed;
     if v_failed >= 3 then
       return jsonb_build_object('status', 'blocked');
@@ -234,11 +241,15 @@ begin
   end if;
 
   v_until := coalesce(v_code.access_ends, now() + make_interval(days => v_code.days));
-  insert into code_redemptions (user_id, code, access_until) values (p_user, v_code.code, v_until);
+  insert into code_redemptions (user_id, code, access_until, email) values (p_user, v_code.code, v_until, p_email);
   update access_codes set uses = uses + 1 where code = v_code.code;
   return jsonb_build_object('status', 'ok', 'access_until', v_until);
 end;
 $$;
 
-revoke all on function public.redeem_access_code(uuid, text) from public, anon, authenticated;
-grant execute on function public.redeem_access_code(uuid, text) to service_role;
+revoke all on function public.redeem_access_code(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.redeem_access_code(uuid, text, text) to service_role;
+
+-- Fill in emails for rows made before the email columns existed
+update public.code_redemptions r set email = u.email from auth.users u where u.id = r.user_id and r.email is null;
+update public.code_attempts    a set email = u.email from auth.users u where u.id = a.user_id and a.email is null;
